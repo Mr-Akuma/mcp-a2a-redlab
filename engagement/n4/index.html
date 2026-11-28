@@ -157,6 +157,14 @@ footer code{color:var(--fg)}
 </div></div>
 
 <section><div class="wrap">
+  <p class="kicker">The problem</p>
+  <h2>A single MCP server can inject into your database — through the channel you trust</h2>
+  <p><strong>What's the issue.</strong> An MCP tool result carries two output channels: free-text <code>content</code> and typed <code>structuredContent</code>. The rule everyone follows — "treat tool output as untrusted" — gets enforced on the text channel. The structured channel arrives schema-validated, so hosts treat it as trusted <em>data</em> and write its string fields straight into sinks: a SQL query, an HTML render, a shell argument, the next tool's arguments. Put the same injection payload in both channels and the text is quarantined while the structured copy executes. Same bytes, blocked one way, run the other.</p>
+  <p><strong>Why it matters.</strong> One connected — or compromised — MCP server achieves SQL injection or stored XSS against the host. No authentication bypass, no second bug, no human in the loop. And the more disciplined a host is about distrusting tool <em>text</em>, the more exposed it is, because its single injection control sits on the exact channel the attacker avoids.</p>
+  <p><strong>Why it's been missed.</strong> The guidance to distrust tool output predates structured output. "Schema-valid" reads as "clean," so the typed channel inherits a trust it never earned — and in real adapters (LangChain) it is routed <em>past the model and its guards</em> straight to application code. The control exists; it is pointed at the wrong channel. That gap is the finding.</p>
+</div></section>
+
+<section><div class="wrap">
   <p class="kicker">In one minute</p>
   <h2>Schema-valid is not safe</h2>
   <p>MCP's 2025-06-18 revision lets a tool return a typed <code>structuredContent</code> blob next to the old free-text <code>content</code>. Everyone has learned to treat tool <em>text</em> as hostile. But the structured field arrives typed and schema-valid, so applications treat it as trusted <em>data</em> and drop its string fields into sinks — a SQL query, an HTML render, a shell argument, the next tool's arguments — without the sanitising the text channel gets. Put the identical payload in both channels: the text is quarantined, the structured copy executes. The vulnerability is the channel's trust level, not the bytes.</p>
