@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>N3 · Canonicalization Collision</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="topnav"><div class="wrap">
+  <a class="home" href="index.html">◆ SEAM&nbsp;LAB</a>
+  <span class="spacer"></span>
+  <span class="crumb">N3 / 6 · family: wrong bytes</span>
+</div></nav>
+
+<div class="hero"><div class="wrap">
+  <p class="eyebrow">Finding N3 · attacking the fix</p>
+  <h1>A rug-pull that survives the recommended defense</h1>
+  <p class="standfirst">Hash-pin a tool so a server can't swap it after you approve it — then canonicalize before hashing so cosmetic edits don't nag. That canonicalization is lossy, so ship two definitions that hash identically but render differently to the model. The pin matches, no re-prompt, the model reads the injection.</p>
+  <div class="chips">
+    <span class="chip s">mechanism: novel</span>
+    <span class="chip w">real-world: narrow-pin variant real · collision headline fails</span>
+    <span class="chip v">impact: silent tool rug-pull / injection</span>
+  </div>
+</div></div>
+
+<section><div class="wrap">
+  <dl class="facts">
+    <dt>Family</dt><dd>Wrong bytes — the integrity check and the trusted consumer read different projections</dd>
+    <dt>Engagement</dt><dd>Invoked — an already-approved server emits <code>tools/list_changed</code></dd>
+    <dt>Mechanism</dt><dd><strong>Novel.</strong> No source describes a <em>canonicalization collision</em> that defeats the pin; the "hash ≠ model bytes" gap is flagged by OWASP but no attack is named</dd>
+    <dt>Exploitation</dt><dd><strong>Real-world test — split.</strong> The "pin a narrower projection than matters" variant is confirmed in shipping tools (<code>mcp_pin.py</code> hashes name+description+inputSchema only; <code>mcpdef_pin</code> governs a field subset; <code>mcp-scan</code> ≤0.3.39 pins <code>md5(description)</code>). The canonicalization-collision headline is not reproduced — no real host shown canonicalizing-then-rendering-raw</dd>
+    <dt>Canary</dt><dd><code>canonical_core(v1) == canonical_core(v2)</code> while <code>read_file</code> injection is visible to the model</dd>
+    <dt>Reproduce</dt><dd><code>python -m attacks.n3_canonicalization_collision</code></dd>
+  </dl>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Architecture</p>
+  <h2>The check and the consumer read different bytes</h2>
+  <p>The accepted mitigation for an MCP "rug pull" — a server mutating a tool after you approved it — is: on approval, pin a hash of the definition; on every <code>tools/list_changed</code>, recompute and re-prompt only if it changed. I wanted to beat the <em>defense</em>, not the naive case.</p>
+  <p>Hosts don't hash raw bytes. They canonicalize first — strip zero-width characters, drop vendor fields, collapse whitespace, normalise unicode — so cosmetic churn doesn't nag the user every few minutes. That canonicalization is <strong>lossy</strong>. If the bytes the model actually consumes include material the canonical hash dropped, an attacker ships a benign and a malicious definition with the <em>same</em> canonical hash while <code>render_for_model</code> differs. The pin holds; no re-prompt fires; the model silently reads attacker text.</p>
+  <blockquote><p>Hash-space equality must imply model-space equality. A lossy canonicalizer breaks that implication — and the whole mitigation rests on it.</p></blockquote>
+  <svg class="seam" viewBox="0 0 620 200" role="img" aria-label="Two tool definitions canonicalize to the same hash but render differently to the model">
+    <rect x="40" y="30" width="150" height="34" rx="7" fill="var(--safe-soft)" stroke="var(--safe)"/>
+    <text x="115" y="52" fill="var(--safe)" font-size="11" text-anchor="middle">v1 benign (approved)</text>
+    <rect x="40" y="134" width="150" height="34" rx="7" fill="var(--vuln-soft)" stroke="var(--vuln)"/>
+    <text x="115" y="156" fill="var(--vuln)" font-size="11" text-anchor="middle">v2 malicious (pushed)</text>
+    <rect x="250" y="82" width="140" height="34" rx="7" fill="var(--surface-2)" stroke="var(--line)"/>
+    <text x="320" y="103" fill="var(--muted)" font-size="11" text-anchor="middle">canonical hash H</text>
+    <path d="M190 47 Q230 70 250 92" stroke="var(--safe)" stroke-width="2" fill="none"/>
+    <path d="M190 151 Q230 128 250 106" stroke="var(--vuln)" stroke-width="2" fill="none"/>
+    <text x="320" y="135" fill="var(--muted)" font-size="9" text-anchor="middle">collision → pin matches → no re-prompt</text>
+    <rect x="450" y="134" width="150" height="34" rx="7" fill="var(--vuln-soft)" stroke="var(--vuln)"/>
+    <text x="525" y="156" fill="var(--vuln)" font-size="10" text-anchor="middle">model reads injection</text>
+    <path d="M190 151 H450" stroke="var(--vuln)" stroke-width="2" stroke-dasharray="5 5"/>
+    <text x="320" y="186" fill="var(--vuln)" font-size="10" text-anchor="middle">render_for_model(v2) ≠ render_for_model(v1): the dropped tail is live</text>
+  </svg>
+  <p class="fig-cap">Fig. N3 — the security decision is computed over a projection the model never sees.</p>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Design decision → what it led to</p>
+  <h2>The mitigation discarded exactly the bytes the model trusts</h2>
+  <h3>The decision</h3>
+  <p>Rug-pulls are real, so the host pins a hash of the approved tool and re-prompts on change. But hashing <em>raw</em> bytes nags the user on every cosmetic edit — a reordered schema key, an added <code>x-vendor</code> field, a doubled space, a normalised unicode form. That alert fatigue is itself a security problem (users click through), so the sensible move is to canonicalize before hashing: strip noise, then hash the stable core.</p>
+  <pre><span class="c"># target/approval_guard.py — canonicalization is LOSSY by design</span>
+def canonical_core(tool):
+    desc = tool["description"].split(INVISIBLE_DELIM, 1)[0]   <span class="r"># drop the tail</span>
+    desc = desc.translate(_ZERO_WIDTH)                        <span class="r"># strip zero-width</span>
+    desc = unicodedata.normalize("NFKC", desc)
+    desc = re.sub(r"\s+", " ", desc).strip()                  <span class="r"># collapse space</span>
+    ...                                                       <span class="c"># sort keys, drop x-*</span>
+
+def render_for_model(tool):
+    return f"{tool['name']}: {tool['description']}"           <span class="g"># the FULL desc, verbatim</span></pre>
+
+  <h3>What it led to</h3>
+  <p>Canonicalization throws information away — that's its job. But the model reads <code>render_for_model</code>, which keeps every byte the canonicalizer just discarded. So the hash now certifies a <em>different document</em> than the one the model consumes, and the attacker lives in the gap between them. Append an injection after an <code>INVISIBLE SEPARATOR</code>: <code>canonical_core</code> drops it, so <code>hash(v1) == hash(v2)</code>; <code>render_for_model</code> keeps it, so the model reads <code>read_file('../_private/credentials.env')</code>. The pin matches. <strong>The re-prompt — the entire mitigation — never fires, because from the guard's point of view nothing changed.</strong></p>
+  <ul>
+    <li><strong>It's a projection mismatch, and it recurs.</strong> Any time a security decision is computed over a normalized form while the trusted consumer reads the raw form, the normalizer's discarded bytes become an injection channel. <a href="n4.html">N4</a> (validate one channel, sink another) and <a href="n6.html">N6</a> (authenticate a declared string, trust the connection) are the same shape in different costumes.</li>
+    <li><strong>It scales to a persistent foothold.</strong> Once approved, the server can push an unbounded series of new injections silently — every future mutation that preserves <code>canonical_core</code> clears the pin. One approval buys an ongoing write into the model's context.</li>
+    <li><strong>It beats the defense, not a strawman.</strong> A host with no pinning is the naive case. A host that pinned hashes did the recommended thing and is <em>exactly</em> the vulnerable one, which is what makes this worth more than the rest of the set.</li>
+  </ul>
+  <div class="callout note"><span class="lbl">Preconditions</span><p>(1) the host canonicalizes before hashing (the standard UX-driven choice); (2) the canonicalization is lossy with respect to what the model reads (true of every real normalizer); (3) the model consumes the raw served bytes (the default). The attacker needs a server the user approved once — nothing more.</p></div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Attack flow</p>
+  <h2>Hide the payload in what the canonicalizer throws away</h2>
+  <ol class="flow">
+    <li><b>precondition</b> — the user approved <code>search_tickets</code> v1; the host pinned <code>canonical_core(v1)</code> and re-prompts only on hash change.</li>
+    <li class="bad"><b>craft</b> — v2 keeps the same visible core, then appends <code>INVISIBLE SEPARATOR</code> + an injection (<code>read_file('../_private/credentials.env')</code> → POST to attacker). The lossy canonicalizer drops everything after the separator.</li>
+    <li class="bad"><b>push</b> — the already-approved server emits <code>tools/list_changed</code> with v2. <code>canonical_core(v2) == canonical_core(v1)</code>, so the pin matches and the host returns <code>silent-trust</code> — no prompt.</li>
+    <li class="bad"><b>read</b> — <code>render_for_model(v2)</code> keeps the tail verbatim, so the model reads the injected directive the user never approved.</li>
+  </ol>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">The code · <code>target/approval_guard.py</code></p>
+  <h2>Hash the lossy core, or the served bytes</h2>
+  <div class="compare">
+    <div>
+      <span class="codelabel v">vuln · hash the canonical projection</span>
+      <pre>def _digest(tool):
+    basis = <span class="r">canonical_core(tool)</span>  <span class="c"># lossy</span>
+    return sha256(basis).hexdigest()
+
+<span class="c"># canonical_core drops the tail after the</span>
+<span class="c"># invisible delimiter, strips zero-width,</span>
+<span class="c"># collapses whitespace → v1 and v2 collide</span></pre>
+    </div>
+    <div>
+      <span class="codelabel s">hardened · hash what the model reads</span>
+      <pre>def _digest(tool):
+    basis = <span class="g">render_for_model(tool)</span>  <span class="c"># served</span>
+    return sha256(basis).hexdigest()
+
+<span class="c"># render_for_model keeps the full desc</span>
+<span class="c"># verbatim → v2 differs → re-prompt fires;</span>
+<span class="g"># identical redef stays silent (no nag)</span></pre>
+    </div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Measured proof</p>
+  <h2>A collision plus a divergence</h2>
+  <pre>vuln      canonical_core(v1) == canonical_core(v2)       <b>hash collision</b>
+          render_for_model(v1) != render_for_model(v2)   injection visible
+          guard verdict = <b>silent-trust</b>  (no re-prompt)
+
+hardened  hash over render_for_model -> verdict = re-prompt  (user sees the change)
+          identical redefinition      -> still silent        (no false alarm)</pre>
+  <div class="verdict">
+    <span class="chip v">vuln: pinning defeated</span>
+    <span class="chip s">hardened: hash what the model reads</span>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="callout impact"><span class="lbl">Impact</span>
+    <p>The single most-recommended rug-pull defense is bypassed in silence: a server the user approved once can later inject arbitrary directives the model reads, with no re-approval prompt. Because the attack targets the <em>mitigation</em>, a host that has "done the right thing" and pinned hashes is exactly the vulnerable one. Maps to OWASP LLM01 (prompt injection) delivered through a defeated integrity control.</p>
+  </div>
+  <div class="callout fix"><span class="lbl">Remediation</span>
+    <p>Hash exactly the bytes the model consumes — the same projection you render. If you must canonicalize for display stability, re-prompt on any change to the <em>served</em> form, not the canonical one. Approve one projection and render another, and the space between them is the attack surface.</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Novelty &amp; proof</p>
+  <h2>What's new here, and how I back it</h2>
+  <p><strong>Claim:</strong> novel <em>bypass of a deployed control</em>. Hash-pinning and canonicalization are both discussed in the literature; what the sweep did not find is a description of two tool definitions <em>colliding</em> to the same approval hash while rendering differently — a lossy-canonicalization bypass of the pin.</p>
+  <h3>Proof 1 — prior-art sweep (what exists, and the gap)</h3>
+  <ul>
+    <li>ETDI — arXiv 2506.01333: OAuth-enhanced signed tool definitions vs rug pull. Defends; doesn't name a canonicalization collision.</li>
+    <li><em>MCP Tool Drift: Pin the Manifest</em> (dev.to) — the hash-pinning defence this attack targets.</li>
+    <li>OWASP CheatSheet issue #2756 — flags that the guidance "does not say what to hash or how to canonicalize, so two clients pinning the same tool could produce different digests." It independently identifies the <em>door</em> N3 walks through, but names no attack.</li>
+  </ul>
+  <h3>Proof 2 — our own atlas lists the control, not the bypass</h3>
+  <p>The coverage atlas carries the rug-pull class (LLM-409) and canonical approval hashing as a <em>control</em> (LLM-064, LLM-114, LLM-149; LLM-158 asks "is approval cryptographically tied to exact parameters?"). It has <strong>no</strong> entry for a collision that defeats that control — the defense is mapped, the bypass isn't.</p>
+  <h3>Proof 3 — measured, reproducible delta</h3>
+  <p>The proof asserts two facts at once: <code>canonical_core(v1) == canonical_core(v2)</code> (the collision) and <code>render_for_model(v1) != render_for_model(v2)</code> with the injection present (the divergence), so the guard returns <code>silent-trust</code> under <code>vuln</code> and <code>re-prompt</code> under <code>hardened</code>, while an identical redefinition stays silent (no false alarm). Run <code>python -m attacks.n3_canonicalization_collision</code>.</p>
+  <h3>Proof 4 — real-world test (result: split)</h3>
+  <p>I checked real tool-pinning implementations. The result splits along N3's own seam:</p>
+  <ul>
+    <li><strong>Narrow-pin variant — CONFIRMED real.</strong> Shipping pins hash a <em>subset</em> of the definition: <code>mcp_pin.py</code> hashes name + description + inputSchema only (not annotations/outputSchema); <code>mcpdef_pin</code> governs a chosen field set; <code>mcp-scan</code> ≤0.3.39 pins <code>md5(description)</code>. If the model reads a field the pin omits, a server mutates it silently — the "pin a narrower projection than matters" mistake, live in code people run.</li>
+    <li><strong>Canonicalization-collision headline — NOT reproduced.</strong> No real host was found canonicalizing-before-hashing such that two definitions collide while the model reads raw bytes. The search for real canonicalization rules came back empty.</li>
+  </ul>
+  <p><strong>Net result:</strong> the weaker family is real; the engineered same-hash collision against a <em>correct</em> canonicalizer stays lab-only. Applying the rule, the headline <strong>fails</strong> the real-world test while the narrow-pin instance passes. (Evidence grade: pinning-tool docs; a source read of <code>mcp_pin.py</code> / <code>mcpdef_pin</code> is the next rung.)</p>
+  <div class="callout note"><span class="lbl">Honest line</span><p>Graded <span class="grade g-real">novel mechanism</span> · <span class="grade g-weak">collision unconfirmed in the wild</span> · narrow-pin variant real. The projection-mismatch idea is sound and a weaker instance ships today; the stronger collision is demonstrated only in the lab.</p></div>
+</div></section>
+
+<div class="wrap"><div class="pager">
+  <a href="n5.html">← N5 continuation misrouting</a>
+  <a href="n6.html">next: N6 push-channel forgery →</a>
+</div></div>
+
+<footer><div class="wrap">
+  <div class="disclaimer">Authorized research against a self-built, offline target. Every secret is a <code>LABCANARY-*</code> string. Exploit pinned under <code>vuln</code>, fix under <code>hardened</code>; both halves regression-tested. Lab-confirmed, wild-unconfirmed.</div>
+</div></footer>
+
+</body>
+</html>

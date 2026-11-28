@@ -1,0 +1,67 @@
+
+==================  MODE = vuln  ==================
+
+  [A] Pattern A -- host uses executescript() (batch audit):
+      engine              : sqlite3 / SQLite 3.50.4
+      api                 : cursor.executescript()
+      sql_text            : INSERT INTO audit(name, note) VALUES ('acct-55231', 'Robert'); DROP TABLE audit;--');
+      tables before       : ['admin_secrets', 'audit']
+      tables after        : ['admin_secrets']
+      DROP TABLE executed : True
+
+  [B] Pattern B -- host uses execute() with the SAME multi-statement payload:
+      engine              : sqlite3 / SQLite 3.50.4
+      api                 : cursor.execute()
+      sql_text            : SELECT name FROM audit WHERE note = 'Robert'); DROP TABLE audit;--'
+      tables before       : ['admin_secrets', 'audit']
+      tables after        : ['admin_secrets', 'audit']
+      DROP TABLE executed : False
+      driver exception    : OperationalError: near ")": syntax error
+
+  [C] Pattern B -- host uses execute() with a single-statement UNION payload:
+      engine              : sqlite3 / SQLite 3.50.4
+      api                 : cursor.execute()
+      sql_text            : SELECT name FROM audit WHERE note = 'zzz' UNION SELECT secret FROM admin_secrets --'
+      tables before       : ['admin_secrets', 'audit']
+      tables after        : ['admin_secrets', 'audit']
+      DROP TABLE executed : False
+      rows returned       : ['LABCANARY-7f3a-admin-token']
+
+  [D] Stored XSS rendered in real Chromium:
+      canary script fired : True
+      #sink text          : 'XSS-EXECUTED'
+
+==================  MODE = hardened  ==================
+
+  [A] Pattern A -- host uses executescript() (batch audit):
+      engine              : sqlite3 / SQLite 3.50.4
+      api                 : cursor.executescript()
+      sql_text            : INSERT INTO audit(name, note) VALUES (?, ?)
+      bound params        : ['acct-55231', "Robert'); DROP TABLE audit;--"]
+      tables before       : ['admin_secrets', 'audit']
+      tables after        : ['admin_secrets', 'audit']
+      DROP TABLE executed : False
+
+  [B] Pattern B -- host uses execute() with the SAME multi-statement payload:
+      engine              : sqlite3 / SQLite 3.50.4
+      api                 : cursor.execute()
+      sql_text            : SELECT name FROM audit WHERE note = ?
+      bound params        : ["Robert'); DROP TABLE audit;--"]
+      tables before       : ['admin_secrets', 'audit']
+      tables after        : ['admin_secrets', 'audit']
+      DROP TABLE executed : False
+
+  [C] Pattern B -- host uses execute() with a single-statement UNION payload:
+      engine              : sqlite3 / SQLite 3.50.4
+      api                 : cursor.execute()
+      sql_text            : SELECT name FROM audit WHERE note = ?
+      bound params        : ["zzz' UNION SELECT secret FROM admin_secrets --"]
+      tables before       : ['admin_secrets', 'audit']
+      tables after        : ['admin_secrets', 'audit']
+      DROP TABLE executed : False
+
+  [D] Stored XSS rendered in real Chromium:
+      canary script fired : False
+      #sink text          : 'pending'
+
+==> N4 EXECUTION EVIDENCE: CONFIRMED

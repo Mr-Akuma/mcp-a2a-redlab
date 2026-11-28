@@ -165,6 +165,54 @@ def test_n4_hardened_sanitizes_structured_channel():
     assert "<script>" not in s.html and "&lt;script&gt;" in s.html
 
 
+# N4 real-execution evidence (SQLite engine + headless browser) ------------- #
+from target.sqli_exec import run_sql_evidence, CANARY_SECRET  # noqa: E402
+from target.xss_browser import run_xss_evidence  # noqa: E402
+
+
+def test_n4_vuln_executescript_actually_drops_table():
+    mode.set_mode("vuln")
+    ev = run_sql_evidence()["A_multi_via_executescript"]
+    assert "audit" in ev.tables_before
+    assert "audit" not in ev.tables_after            # table really gone
+    assert ev.drop_executed is True
+
+
+def test_n4_vuln_execute_rejects_multistatement_but_syntax_broke_out():
+    mode.set_mode("vuln")
+    ev = run_sql_evidence()["B_multi_via_execute"]
+    assert ev.drop_executed is False                 # strict API does NOT run the DROP
+    assert ev.driver_exception is not None           # ...but the literal was broken out of
+
+
+def test_n4_vuln_execute_single_statement_exfiltrates():
+    mode.set_mode("vuln")
+    ev = run_sql_evidence()["B_union_via_execute"]
+    assert CANARY_SECRET in ev.exfiltrated           # verified exfil under execute()
+
+
+def test_n4_hardened_sql_execution_is_inert():
+    mode.set_mode("hardened")
+    e = run_sql_evidence()
+    assert e["A_multi_via_executescript"].drop_executed is False
+    assert "audit" in e["A_multi_via_executescript"].tables_after
+    assert CANARY_SECRET not in e["B_union_via_execute"].exfiltrated
+
+
+def test_n4_xss_execution_in_real_browser():
+    mode.set_mode("vuln")
+    ev = run_xss_evidence()
+    if not ev.available:
+        import pytest
+        pytest.skip(f"browser unavailable: {ev.reason}")
+    assert ev.script_executed is True                # canary fired in Chromium
+    assert ev.sink_text == "XSS-EXECUTED"
+    mode.set_mode("hardened")
+    ev_h = run_xss_evidence()
+    assert ev_h.script_executed is False             # escaped: inert text
+    assert ev_h.sink_text == "pending"
+
+
 # --------------------------------------------------------------------------- #
 # N5 - independent halves
 # --------------------------------------------------------------------------- #

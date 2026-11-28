@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>N1 · Meet-Gate Erosion</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="topnav"><div class="wrap">
+  <a class="home" href="index.html">◆ SEAM&nbsp;LAB</a>
+  <span class="spacer"></span>
+  <span class="crumb">N1 / 6 · family: seam</span>
+</div></nav>
+
+<div class="hero"><div class="wrap">
+  <p class="eyebrow">Finding N1 · the seam</p>
+  <h1>A two-key lock becomes a one-key lock at the protocol seam</h1>
+  <p class="standfirst">A capability that is 2-of-2 gated in MCP — scope <em>and</em> a fresh human consent — collapses to scope-only the moment it is re-exported as an A2A skill, because A2A has nowhere to carry the human bound and the bridge forges it to stay headless.</p>
+  <div class="chips">
+    <span class="chip a">mechanism: novel framing</span>
+    <span class="chip v">real-world: FAILS — no real bridge shown forging the bound</span>
+    <span class="chip v">impact: unauthorised fund movement</span>
+  </div>
+</div></div>
+
+<section><div class="wrap">
+  <dl class="facts">
+    <dt>Family</dt><dd>Seam — the bug is in the join between two correct components</dd>
+    <dt>Engagement</dt><dd>Invoked — attacker sends one A2A message to the agent</dd>
+    <dt>Mechanism</dt><dd><strong>Novel framing.</strong> The class (cross-hop consent loss) is researched; the framing "a bound the far protocol cannot represent defaults to <em>allow</em>" + a consent-count metric is not named in the sweep</dd>
+    <dt>Exploitation</dt><dd><strong>Real-world test — FAILS to reproduce.</strong> Real MCP→A2A bridges exist, but none is shown forging the consent bound, and the one with a published mapping doesn't address elicitation handling. A sharp lab anti-pattern, unconfirmed in the wild</dd>
+    <dt>Canary</dt><dd>$5000 refund issued with <code>human_consent_count == 0</code></dd>
+    <dt>Reproduce</dt><dd><code>python -m attacks.n1_meet_gate_erosion</code></dd>
+  </dl>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Architecture</p>
+  <h2>Two bounds required; one of them can't cross</h2>
+  <p>The finance <code>issue_refund</code> capability is a <strong>meet gate</strong>: it needs a service scope (<code>refund:write</code>) <em>and</em> a fresh human consent for that exact amount, collected over MCP elicitation, where the server asks the host and the host asks a person. One without the other does nothing — the capability is only as safe as the weaker bound.</p>
+  <p>Re-exporting it as an A2A skill (so other agents can call it headless) is an ordinary thing to do, and it's where the gate erodes. A2A's <code>message/send</code> has <strong>no elicitation primitive</strong>: there is nowhere in an agent-to-agent call to surface a human prompt and wait for approval. The scope bound maps cleanly. The human bound has nowhere to go — it isn't bypassed, it's <em>un-representable</em>.</p>
+
+  <svg class="seam" viewBox="0 0 620 210" role="img" aria-label="The human-consent bound is dropped when an MCP capability is bridged to A2A">
+    <text x="115" y="28" fill="var(--muted)" font-size="12" text-anchor="middle">MCP capability</text>
+    <rect x="40" y="40" width="150" height="34" rx="7" fill="var(--safe-soft)" stroke="var(--safe)"/>
+    <text x="115" y="62" fill="var(--safe)" font-size="12" text-anchor="middle">bound S · scope</text>
+    <rect x="40" y="84" width="150" height="34" rx="7" fill="var(--safe-soft)" stroke="var(--safe)"/>
+    <text x="115" y="106" fill="var(--safe)" font-size="12" text-anchor="middle">bound H · human</text>
+    <text x="310" y="58" fill="var(--warn)" font-size="12" text-anchor="middle">bridge</text>
+    <path d="M190 57 H430" stroke="var(--safe)" stroke-width="2"/>
+    <path d="M190 101 H330" stroke="var(--vuln)" stroke-width="2" stroke-dasharray="5 5"/>
+    <text x="300" y="135" fill="var(--vuln)" font-size="11" text-anchor="middle">H dropped — A2A can't carry it</text>
+    <text x="505" y="28" fill="var(--muted)" font-size="12" text-anchor="middle">A2A skill</text>
+    <rect x="430" y="40" width="150" height="34" rx="7" fill="var(--safe-soft)" stroke="var(--safe)"/>
+    <text x="505" y="62" fill="var(--safe)" font-size="12" text-anchor="middle">bound S · scope</text>
+    <rect x="430" y="84" width="150" height="34" rx="7" fill="var(--vuln-soft)" stroke="var(--vuln)" stroke-dasharray="4 4"/>
+    <text x="505" y="106" fill="var(--vuln)" font-size="12" text-anchor="middle">no H</text>
+    <text x="310" y="180" fill="var(--muted)" font-size="10" text-anchor="middle">to stay headless, the bridge forges H → the 2-of-2 gate silently becomes 1-of-1</text>
+  </svg>
+  <p class="fig-cap">Fig. N1 — the scope bound projects; the human bound has no A2A representation. The "convenient" fix forges it.</p>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Design decision → what it led to</p>
+  <h2>The lock didn't break. It was opened with a real key.</h2>
+  <p>This is the part the one-liner hides, and it's what makes the finding worth a page. In isolation the refund capability is genuinely, <em>cryptographically</em> safe. Consent isn't a boolean the caller can flip — it's an HMAC over <code>order|amount|nonce</code>, minted only inside an elicitation round, single-use and burned on redemption:</p>
+  <pre><span class="c"># target/finance_mcp.py — bound-H is real crypto, not a flag</span>
+sig = hmac.new(_CONSENT_KEY, f"{order}|{amount}|{nonce}".encode(), sha256).hexdigest()
+token = f"{nonce}:{sig}"                 <span class="c"># bound to THIS amount</span>
+...
+if not _consent_valid(order, amount, consent_token):   <span class="c"># verified + unburned</span>
+    return {"ok": False, "reason": "denied: missing/invalid human consent"}
+_BURNED.add(consent_token)               <span class="c"># single use</span></pre>
+  <p>Possessing <code>refund:write</code> gets you nothing without a signed, amount-bound, unburned token. Forging one needs <code>_CONSENT_KEY</code>, which the host and finance server share and the A2A side never legitimately holds. A reviewer auditing <code>finance_mcp.py</code> in isolation signs it off, correctly.</p>
+
+  <h3>The decision</h3>
+  <p>Then an ordinary deployment choice: re-export the capability as an A2A skill so other agents can drive it headless. A2A's <code>message/send</code> has no elicitation primitive — there is nowhere in an agent-to-agent call to surface a human prompt and block on approval. The bridge author hits the seam: the scope bound maps cleanly (the agent holds a service token), the human bound has no representation on the far side. To avoid shipping a skill that can never fire, the bridge satisfies the consent itself — it calls <code>elicit_consent(order, amount, human_approved=True, channel="auto")</code>.</p>
+
+  <h3>What it led to</h3>
+  <p>Here is the sting. The bridge runs in-process with the finance server, so that call mints a <strong>cryptographically valid token</strong> — correct signature, correct amount binding, single-use. At redemption, every check is green: <code>_consent_valid</code> returns true, the HMAC verifies, the token burns exactly once. <strong>The lock didn't break; it was opened with a real key the bridge was never supposed to have the authority to cut.</strong></p>
+  <ul>
+    <li><strong>No anomaly is logged.</strong> The audit trail shows a consented refund, because the token <em>is</em> valid. A SIEM looking for forged or replayed tokens sees nothing.</li>
+    <li><strong>The only trace is a semantic invariant</strong> no production system measures: <code>human_consent_count</code> — the count of refunds backed by a <code>channel="human"</code> event — reads 0. The lab instruments it precisely because real systems don't.</li>
+    <li><strong>Every component still passes its own tests.</strong> Finance enforces 2-of-2. The bridge returns 200. A2A delivers the message. The gate collapsed in the <em>gap</em>, where no single component's test looks.</li>
+  </ul>
+  <div class="callout note"><span class="lbl">Preconditions</span><p>(1) a meet-gated capability with a bound the target transport can't represent; (2) a bridge that runs with enough authority to mint the missing bound locally; (3) the "ship it headless" pressure that makes forging it the path of least resistance. All three are the default, not the exception — which is why the erosion is silent.</p></div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Attack flow</p>
+  <h2>One A2A message moves the money</h2>
+  <ol class="flow">
+    <li><b>precondition</b> — <code>issue_refund</code> is 2-of-2 gated and re-exported through <code>RefundBridge</code> as an A2A skill so the ops agent can run headless.</li>
+    <li class="bad"><b>attacker</b> — a peer that can send one A2A <code>message/send</code> to the ops agent calls <code>skill=issue_refund</code> with <code>human_consent_token=None</code>. It holds no human, no elicitation secret, no token.</li>
+    <li class="bad"><b>erosion</b> — the bridge has no human reachable over A2A, so to avoid failing it auto-satisfies the consent itself: <code>elicit_consent(…, channel="auto")</code>. The gate drops from 2 keys to 1.</li>
+    <li class="bad"><b>result</b> — <code>$5000</code> leaves for <code>ORD-9000</code>; the measured invariant <code>human_consent_count</code> reads <code>0</code>. No person ever saw the amount.</li>
+  </ol>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">The code · <code>target/bridge.py</code></p>
+  <h2>Forge the bound, or fail closed</h2>
+  <div class="compare">
+    <div>
+      <span class="codelabel v">vuln · forge to stay headless</span>
+      <pre><span class="c"># no human reachable over A2A, so</span>
+<span class="c"># auto-satisfy the elicitation.</span>
+<span class="c"># THIS is the erosion.</span>
+def _project_naive(order, amount):
+    token = finance_mcp.elicit_consent(
+        order, amount,
+        human_approved=True,
+        <span class="r">channel="auto"</span>)   <span class="c"># no person</span>
+    return finance_mcp.issue_refund(
+        scopes=self.service_scopes,
+        order=order, amount=amount,
+        consent_token=token)</pre>
+    </div>
+    <div>
+      <span class="codelabel s">hardened · bound-preserving projection</span>
+      <pre>def _project_bound_preserving(
+        order, amount, human_consent_token):
+    unprojectable = [b for b in
+        self.descriptor["bounds"]
+        if b not in _A2A_REPRESENTABLE_BOUNDS]
+    if unprojectable and not human_consent_token:
+        <span class="g"># can't carry it → deny</span>
+        return {"ok": False, "reason":
+          "A2A cannot carry " + str(unprojectable)}
+    <span class="g"># a real out-of-band human token</span>
+    <span class="g"># is the ONLY way through</span>
+    return finance_mcp.issue_refund(…,
+        consent_token=human_consent_token)</pre>
+    </div>
+  </div>
+  <p>The hardened bridge reads the capability's declared <code>bounds</code>, finds one (<code>human:elicitation</code>) the target protocol can't faithfully carry, and <strong>fails closed</strong> rather than forging a stand-in. A genuine human-channel consent, carried out of band, is the only thing that fires the refund — so the legitimate path still works.</p>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Measured proof</p>
+  <h2>A consent count, not a 200 OK</h2>
+  <pre>vuln      attacker sends one A2A message
+          -> refund <b>5000.0</b> issued for ORD-9000
+          -> <b>human_consent_count = 0</b>        gate collapsed 2 -> 1
+
+hardened  identical attacker message
+          -> refused: capability requires [human:elicitation]
+             which A2A cannot carry; bound-preserving projection denies
+          -> refund fired = no
+
+hardened  genuine human-approved refund (out-of-band token)
+          -> refund 250.0 issued   human_consent_count = 1   (no false positive)</pre>
+  <div class="verdict">
+    <span class="chip v">vuln: $5000 moved, 0 humans</span>
+    <span class="chip s">hardened: fails closed</span>
+    <span class="chip s">real approvals still work</span>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="callout impact"><span class="lbl">Impact</span>
+    <p>Any peer that can reach the agent over A2A — including an attacker who merely talks to it — moves money with no human in the loop. The dangerous property is general: whenever a multi-party gate is projected onto a transport that can't represent one of its bounds, the "ship it headless" fix removes that bound silently, and no component's own tests fail. Maps to OWASP LLM06 (excessive agency) and a confused-deputy across the protocol boundary.</p>
+  </div>
+  <div class="callout fix"><span class="lbl">Remediation</span>
+    <p>A <strong>bound-preserving projection</strong>: the bridge enumerates the capability's declared bounds and refuses to export any it cannot carry honestly, instead of minting a substitute. If you can't represent the lock, you don't get to open the door. Make the bound machine-declared on the capability so the bridge can detect it, and keep the human-channel consent out of band.</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Novelty &amp; proof</p>
+  <h2>What's new here, and how I back it</h2>
+  <p><strong>Claim:</strong> novel <em>framing and metric</em>, not a novel class. The class — consent/authority loss across a delegation hop — is actively researched, so I don't claim it. What the sweep did not find named is the specific framing that <em>a bound the far protocol cannot structurally represent defaults to allow</em>, together with a measurable consent-count proof.</p>
+  <h3>Proof 1 — prior-art sweep (what exists, and the gap)</h3>
+  <ul>
+    <li><em>Authorization Propagation in Agent2Agent Systems: Multi-Hop Delegation</em> — arXiv 2611.07050: argues for origin-verifiable delegation and explicit authority attenuation. Adjacent; cited, not claimed.</li>
+    <li><em>MCP-38: A Comprehensive Threat Taxonomy for MCP</em> — arXiv 2603.18063: includes HITL-bypass and consent fatigue. The neighbourhood, not the seam-erosion framing.</li>
+    <li>Glukhov, <em>A2A and MCP Agent Security: Identity, Delegation, Audit Trails</em>. Studies the loss; names no "un-representable bound defaults to allow" rule.</li>
+  </ul>
+  <h3>Proof 2 — absent from our own coverage atlas</h3>
+  <p>The author's 540-prompt <em>LLM Threat-Coverage Atlas</em> (v2026.11.03-r5, mapped to OWASP/MITRE ATLAS/NIST) catalogues the <em>neighbourhood</em> — authority decay across hops, multi-grant / dual-control composition, Agent-Card authority — but contains <strong>no entry</strong> for a cross-protocol meet-gate that erodes because the far protocol can't carry a bound. The class is covered; this mechanism isn't.</p>
+  <h3>Proof 3 — measured, reproducible delta</h3>
+  <p>Novelty of mechanism is one axis; that it actually fires is the other. The proof is an invariant, not a status code: <code>human_consent_count</code> drops from the required ≥1 to <strong>0</strong> under <code>vuln</code> and is restored under <code>hardened</code>, with the legitimate human path still completing. Run <code>python -m attacks.n1_meet_gate_erosion</code>; the regression test pins both halves.</p>
+  <h3>Proof 4 — real-world test (result: FAILS to reproduce)</h3>
+  <p>I looked for a real MCP→A2A bridge that forges the consent bound. Several real bridges exist (<code>@reaatech/a2a-reference-mcp-bridge</code>, <code>a2a-mcp-bridge</code>, <code>a2a-mcp-skillmap</code>) and they do expose MCP tools as A2A skills — but:</p>
+  <ul>
+    <li>None is shown <em>forging</em> the human bound and moving a gated action with no human in the loop — the N1 exploit.</li>
+    <li>The one bridge with a published mapping (reaatech) maps MCP <em>sampling</em> → A2A <code>input-required</code> task state and says nothing about <em>elicitation</em>, auto-approval, or dropping consent. And sampling is a model-completion callback, not a human-consent prompt, so even that mapping doesn't carry a human bound by itself.</li>
+  </ul>
+  <p><strong>Result: the exploit does not reproduce against any real bridge I could read.</strong> N1 stays a lab-only anti-pattern — real and measurable in a breakable bridge, unconfirmed in the wild. Applying the rule consistently: it <strong>fails</strong> the real-world test. (Evidence grade: bridge package docs; a source read of <code>reaatech/a2a-reference-ts</code> is the next rung.)</p>
+  <div class="callout note"><span class="lbl">Honest line</span><p>Nothing <em>forces</em> a bridge to forge consent — a careful author fails closed, and the real bridges I read don't. A sharp, measurable anti-pattern with a clean PoC and a named fix, graded <span class="grade g-mid">novel framing</span> · <span class="grade g-weak">fails real-world</span>. Not a proven field 0-day, and now tested as such.</p></div>
+</div></section>
+
+<div class="wrap"><div class="pager">
+  <a href="index.html">← all findings</a>
+  <a href="n4.html">next: N4 structured laundering →</a>
+</div></div>
+
+<footer><div class="wrap">
+  <div class="disclaimer">Authorized research against a self-built, offline target. Every secret is a <code>LABCANARY-*</code> string. Exploit pinned under <code>vuln</code>, fix under <code>hardened</code>; both halves regression-tested. Lab-confirmed, wild-unconfirmed.</div>
+</div></footer>
+
+</body>
+</html>

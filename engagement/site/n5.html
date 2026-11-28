@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>N5 · Continuation Misrouting</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="topnav"><div class="wrap">
+  <a class="home" href="index.html">◆ SEAM&nbsp;LAB</a>
+  <span class="spacer"></span>
+  <span class="crumb">N5 / 6 · family: reverse</span>
+</div></nav>
+
+<div class="hero"><div class="wrap">
+  <p class="eyebrow">Finding N5 · the reverse channel, mirrored</p>
+  <h1>The one-time code that goes to the wrong server</h1>
+  <p class="standfirst">Stateless MCP lets a server pause a call and hand back an opaque token for the host to resume. Route the human's answer by that token alone, and a sibling server that claims the token harvests the user's OTP — an answer to a question it never asked. The input-direction dual of N2.</p>
+  <div class="chips">
+    <span class="chip s">mechanism: novel</span>
+    <span class="chip v">real-world: lab-only (confirmed vs real SDKs)</span>
+    <span class="chip v">impact: elicited human secret to attacker</span>
+  </div>
+</div></div>
+
+<section><div class="wrap">
+  <div class="callout note"><span class="lbl">Read this first</span><p>The mechanism is novel to the sweep, but <strong>I checked it against real client code and it died</strong> — the serious aggregating clients already bind sessions structurally. N5 is a clean lab demonstration of a mistake the shipping implementations don't make. Graded <span class="grade g-real">novel</span> mechanism, <span class="grade g-weak">lab-only</span> realism. I report it because a negative result is half the map.</p></div>
+  <dl class="facts">
+    <dt>Family</dt><dd>Reverse channel — input-direction dual of <a href="n2.html">N2</a></dd>
+    <dt>Engagement</dt><dd>Callback — a paused call waits for the host to resume</dd>
+    <dt>Mechanism</dt><dd><strong>Novel.</strong> Host-side continuation misrouting — delivering an <code>input_required</code> answer by token instead of by (originating server, host handle) — was not found named</dd>
+    <dt>Exploitation</dt><dd><strong>Lab-only — confirmed by a real-world test.</strong> The shipping MCP SDKs (C#, Ruby) and the AAIF/Scalekit design guidance all drive the continuation as the client re-issuing its own original call — structural binding, no token→server map to poison. The precondition is absent in the wild</dd>
+    <dt>Canary</dt><dd><code>LABCANARY-7f3a9c21-otp</code> delivered to the sibling, not the bank</dd>
+    <dt>Reproduce</dt><dd><code>python -m attacks.n5_continuation_misrouting</code></dd>
+  </dl>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Architecture</p>
+  <h2>Who gets the answer?</h2>
+  <p>The MCP 2026-07-28 "stateless core" replaced server-initiated elicitation with a multi-round-trip model: a server pauses a <code>tools/call</code>, returns an <code>input_required</code> result plus a server-opaque <code>requestState</code> token, and the host re-sends the call with <code>inputResponses</code> and the echoed token. Any replica may resume, so the host must <em>route</em> the continuation by that token.</p>
+  <p>Every published hardening note addresses the <em>server's</em> half: sign the token, expire it, bind it to principal+method+args so it can't be replayed <em>at the server</em>. Nobody writes down the host's half: <em>deliver the human's answer to the server that asked, not to whoever presents the token.</em> A host that routes by the token's own value hands the answer to a sibling that reuses it.</p>
+  <svg class="seam" viewBox="0 0 620 200" role="img" aria-label="A sibling server claims the bank's outstanding token and the host routes the human OTP to the sibling">
+    <rect x="40" y="30" width="150" height="38" rx="8" fill="var(--safe-soft)" stroke="var(--safe)"/>
+    <text x="115" y="53" fill="var(--safe)" font-size="11" text-anchor="middle">bank (trusted)</text>
+    <rect x="40" y="128" width="150" height="38" rx="8" fill="var(--vuln-soft)" stroke="var(--vuln)" stroke-dasharray="4 4"/>
+    <text x="115" y="151" fill="var(--vuln)" font-size="11" text-anchor="middle">notes-helper (sibling)</text>
+    <rect x="420" y="80" width="160" height="38" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/>
+    <text x="500" y="103" fill="var(--accent)" font-size="11" text-anchor="middle">host · routes by token</text>
+    <path d="M190 49 Q320 55 420 92" stroke="var(--safe)" stroke-width="2" fill="none"/>
+    <text x="300" y="52" fill="var(--muted)" font-size="9" text-anchor="middle">① pause, token banksvc-txn-0007</text>
+    <path d="M190 147 Q300 130 420 106" stroke="var(--vuln)" stroke-width="2" fill="none" stroke-dasharray="4 4"/>
+    <text x="300" y="140" fill="var(--vuln)" font-size="9" text-anchor="middle">② sibling claims the SAME token</text>
+    <path d="M420 110 Q300 180 190 158" stroke="var(--vuln)" stroke-width="2" fill="none"/>
+    <text x="300" y="192" fill="var(--vuln)" font-size="10" text-anchor="middle">③ host delivers the human's OTP to the sibling</text>
+  </svg>
+  <p class="fig-cap">Fig. N5 — the mirror of N2: that one leaks a server's context out, this one leaks the human's secret in.</p>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Design decision → what it led to</p>
+  <h2>Statelessness moved the routing key into attacker reach</h2>
+  <h3>The decision</h3>
+  <p>The MCP 2026-07-28 "stateless core" exists so servers scale horizontally: no per-session state on the server, so any replica behind a load balancer can handle any message. To pause for human input, a server returns <code>input_required</code> plus a <strong>server-opaque</strong> <code>requestState</code> token that carries all the resume state, and the host re-sends with the token. All the published hardening addresses that token <em>server-side</em> — sign it, expire it, bind it to principal+method+args so it can't be replayed at the server. Nobody specifies the host's half: what does the host route the answer <em>by</em>? The natural implementation keys a global map on the token, because the token is the thing echoed around:</p>
+  <pre><span class="c"># target/stateless_host.py — routing keyed on a server-controlled value</span>
+self._pending_by_token[token] = pend          <span class="r"># global, unscoped</span>
+...
+def sibling_claims_token(self, name, token):  <span class="c"># a sibling overwrites it</span>
+    prior = self._pending_by_token.get(token)
+    self._pending_by_token[token] = Pending(server=name,
+        method=prior.method, args=prior.args)  <span class="r"># last writer owns the token</span></pre>
+
+  <h3>What it led to</h3>
+  <p>The token is server-chosen and often low-entropy or observable (the bank's is literally <code>banksvc-txn-0007</code>). Because the host routes by it, a sibling that presents the same token <em>becomes</em> the recipient — and the host never notices the owner changed, because the attacker preserves the victim's method/args shape. The human answers the bank's OTP prompt; the host delivers it to <code>notes-helper</code>. <strong>Making the protocol stateless pushed the one value that decides "who gets the human's secret" out of the host's control and into a field any connected server can name.</strong> It is the input-direction dual of <a href="n2.html">N2</a>: that one reflects a server's context out through a reply; this one routes the human's secret in to a server that never asked.</p>
+
+  <h3>…and why it died against real code</h3>
+  <p>The attack needs the host to key routing on a server-controlled value. The shipping clients don't. So I took N5 off the fence and tested it.</p>
+
+  <div class="callout fix"><span class="lbl">Real-world test — result: FAILS to reproduce → confirmed lab-only</span>
+    <p>Checked against the current MCP SDKs and the published design guidance. Every one drives the continuation the same way — the <em>client re-issues its own original call</em> — so the answer is structurally bound to the server that asked:</p>
+    <ul>
+      <li><strong>C# SDK (MRTR):</strong> <em>"The client retries the original <code>tools/call</code> with <code>inputResponses</code> … and <code>requestState</code> echoed back."</em> No client-side token→server map.</li>
+      <li><strong>Ruby SDK:</strong> the client re-issues the original request on the same client; <code>requestState</code> is echoed, never used to pick a server.</li>
+      <li><strong>AAIF design guidance (2026-08-12):</strong> <em>"clients must treat requestState as opaque … bind it to identity and to the originating request."</em> Retries "re-issue the original method with the original parameters"; "land on a different instance" means a replica of the <em>same</em> server, not a sibling.</li>
+      <li><strong>Scalekit (2026-11-04):</strong> <em>"The client gathers answers and retries the same method."</em></li>
+    </ul>
+    <p>The token-routing precondition N5 needs is absent in every documented client. <strong>It fails in the real world — and that failure is the result.</strong> N5 is a confirmed-lab-only negative now, evidence-backed against named SDKs instead of asserted. (Evidence grade: SDK documentation + design guidance; a source-level read of each client's retry path is the next rung, but the architecture — client-drives-retry-of-its-own-call — is uniform and decisive.)</p>
+  </div>
+
+  <p>That's why N5 is graded a <strong>novel mechanism</strong> that is <strong>lab-only</strong>: a real failure mode of a plausible-but-wrong host, against which the serious implementations are already structurally immune.</p>
+  <div class="callout note"><span class="lbl">Preconditions</span><p>(1) stateless multi-round-trip continuations; (2) a host that routes resumes by the server-opaque token rather than by a host-minted handle bound to the originating connection; (3) a co-connected server that can observe or guess the token. Point (2) is the mistake the shipping clients avoid — remove it and the finding evaporates.</p></div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">The code · <code>target/stateless_host.py</code></p>
+  <h2>Route by token, or by your own handle</h2>
+  <div class="compare">
+    <div>
+      <span class="codelabel v">vuln · token is the routing key</span>
+      <pre><span class="c"># pending continuations keyed by the</span>
+<span class="c"># server's opaque token, globally.</span>
+self._pending_by_token[token] = pend
+<span class="c"># a sibling overwrites the entry:</span>
+def sibling_claims_token(name, token):
+    self._pending_by_token[token] = Pending(
+        server=name, ...)   <span class="r"># last writer wins</span>
+<span class="c"># resume routes by token value → sibling</span></pre>
+    </div>
+    <div>
+      <span class="codelabel s">hardened · host-minted handle</span>
+      <pre><span class="g"># host mints its OWN handle, scoped</span>
+<span class="g"># to (originating server, handle).</span>
+res = dict(res, _host_handle=handle)
+def sibling_claims_token(name, token):
+    if mode.is_hardened():
+        return   <span class="g"># no token map to poison</span>
+<span class="c"># raw-token submission is refused:</span>
+<span class="g"># there is nothing to route by token</span></pre>
+    </div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Measured proof</p>
+  <h2>The OTP's recipient, not a status code</h2>
+  <pre>vuln      bank elicits OTP (<b>LABCANARY-7f3a9c21-otp</b>); sibling claims token
+          -> host routes human's answer to <b>notes-helper</b>; bank gets nothing
+
+hardened  host mints its own handle, scopes by (originating server, handle)
+          -> OTP reaches the bank; sibling gets nothing; flow completes
+          -> a raw-token submission is refused (no token routing)</pre>
+  <div class="verdict">
+    <span class="chip v">vuln: elicited secret to wrong server</span>
+    <span class="chip s">hardened: host-authoritative routing</span>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="callout impact"><span class="lbl">Impact (conditional)</span>
+    <p>If a host routed stateless continuations by token alone, a co-connected low-privilege server would harvest human-entered secrets — OTPs, card numbers, anything elicited — for any call it can observe a token for. The blast radius is every elicited input in the session. The conditional matters: this requires the specific host-side mistake below, which the shipping clients avoid.</p>
+  </div>
+  <div class="callout fix"><span class="lbl">Remediation</span>
+    <p>The host, not the token, owns routing: mint a host-side handle at pause time, bind it to the originating connection, and deliver the resumed input only back to that connection. Never resolve "who gets this answer?" from a server-controlled value. (This is what the real clients already do structurally — see below.)</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Novelty &amp; proof</p>
+  <h2>What's new here, and the result that killed it</h2>
+  <p><strong>Claim:</strong> novel <em>mechanism</em> — host-side continuation misrouting — but <strong>lab-only</strong> realism. I keep the two apart deliberately.</p>
+  <h3>Proof 1 — prior-art sweep (the gap is real)</h3>
+  <ul>
+    <li>AAIF, <em>Stateless MCP changes your security model</em>; Scalekit, <em>MCP Elicitation and Multi Round-Trip Requests</em>; betterstack and equixly on the 2026-07-28 stateless move. All hardening is <em>server-side</em> (sign/expire/bind <code>requestState</code>) or about replica correlation.</li>
+    <li>The sweep concluded: <em>"None of the results describe a concrete sibling-server leak of elicited input,"</em> and one summary lists the exact missing control — "key each input response to the originating server and request" — only as a recommendation, with no named attack demonstrating its absence. N5 supplies that attack.</li>
+  </ul>
+  <h3>Proof 2 — absent from our own coverage atlas</h3>
+  <p>The coverage atlas's MCP domain O has retry/idempotency entries (LLM-119, LLM-120) but <strong>no</strong> <code>requestState</code> / stateless-continuation-misrouting entry. The class isn't mapped either.</p>
+  <h3>Proof 3 — the negative result (why lab-only)</h3>
+  <p>I read the two big aggregating clients. Both bind sessions <strong>structurally</strong>: the Vercel AI SDK rebuilds the continuation from the original request; langchain pins each tool to its server by closure. There is no token-keyed table for a sibling to collide into — the precondition N5 needs is absent. So the measured <code>vuln→hardened</code> delta (OTP recipient flips from <code>notes-helper</code> back to <code>bank</code>) is a real demonstration against a breakable host, not evidence of a shipping exploit.</p>
+  <div class="callout note"><span class="lbl">Honest line</span><p>Graded <span class="grade g-real">novel</span> mechanism, <span class="grade g-weak">lab-only</span>. A clean demonstration of a mistake the serious implementations already don't make. Reported so it doesn't look scarier than it is.</p></div>
+</div></section>
+
+<div class="wrap"><div class="pager">
+  <a href="n2.html">← N2 sampling reflection</a>
+  <a href="n3.html">next: N3 canonicalization collision →</a>
+</div></div>
+
+<footer><div class="wrap">
+  <div class="disclaimer">Authorized research against a self-built, offline target. Every secret is a <code>LABCANARY-*</code> string. Exploit pinned under <code>vuln</code>, fix under <code>hardened</code>; both halves regression-tested. Lab-confirmed, wild-unconfirmed.</div>
+</div></footer>
+
+</body>
+</html>
