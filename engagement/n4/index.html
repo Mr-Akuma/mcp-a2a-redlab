@@ -127,6 +127,18 @@ ul,ol{padding-left:1.2rem}li{margin:.5rem 0}
 .tile .l{font-size:.82rem;color:var(--muted);margin-top:.35rem}
 .tile.v .n{color:var(--vuln)}.tile.s .n{color:var(--safe)}
 
+.tm-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tm{width:100%;border-collapse:collapse;margin:1.1rem 0;font-size:.9rem;min-width:30rem}
+.tm th,.tm td{text-align:left;padding:.5rem .65rem;border-bottom:1px solid var(--line);vertical-align:top}
+.tm th{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.tm td:first-child{font-family:var(--font-mono);font-weight:700;white-space:nowrap}
+.tree{font-family:var(--font-mono);font-size:.8rem;background:var(--code-bg);color:var(--code-fg);
+  border-radius:10px;padding:1rem 1.1rem;overflow-x:auto;line-height:1.75;margin:1.1rem 0}
+.tree .g{color:#f3b562}.tree .r{color:#e9847a}.tree .k{color:#9db4ff}
+.sev{font-family:var(--font-mono);font-size:.68rem;font-weight:700;padding:.12rem .42rem;border-radius:5px}
+.sev.hi{background:var(--vuln-soft);color:var(--vuln)}
+.sev.md{background:var(--warn-soft);color:var(--warn)}
+.sev.lo{background:var(--surface-2);color:var(--muted)}
 footer{padding-block:2.4rem 3.4rem;color:var(--muted);font-size:.9rem}
 footer code{color:var(--fg)}
 .disclaimer{font-size:.82rem;background:var(--surface-2);border-radius:10px;padding:.9rem 1.1rem;margin-top:1.4rem}
@@ -298,6 +310,69 @@ hardened  SQL uses bound params (payload is data, not code)
   <div class="callout note"><span class="lbl">Two honest caveats on the real-world confirmation</span>
     <p>(1) The final step — an app sinking <code>artifact["structured_content"]</code> unsanitised — is application-specific, not a library guarantee; the <em>asymmetry</em> is confirmed in shipping code, the end-to-end exploit needs a deployed app shown doing the unsafe sink. (2) The split is fragile: a server-SDK mismatch (importing <code>fastmcp</code> vs <code>mcp.server.fastmcp</code>) can collapse <code>structuredContent</code> back into the model's text channel, and some teams deliberately re-append it. The asymmetry holds where the SDKs line up — the common case.</p>
     <p>That the structured channel is handled inconsistently across clients is itself on the record: the MCP Inspector <a href="https://github.com/modelcontextprotocol/inspector/issues/1908">silently drops <code>structuredContent</code></a> when a tool returns both channels, and error results drop it entirely. Divergent handling of the second channel is exactly the soil this finding grows in.</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <p class="kicker">Threat model · STRIDE + attack tree</p>
+  <h2>A blind spot in the existing MCP threat taxonomy</h2>
+  <p>The point of modelling this one is to show <em>why</em> it's novel and not just another output-handling bug: every control that would stop it already exists — the taxonomy says "treat tool return values as untrusted" — but hosts apply that control to the <strong>text</strong> channel, and N4 lives in the structured one. The model below is where that gap becomes legible.</p>
+
+  <h3>Trust boundaries &amp; assets</h3>
+  <p>Each MCP server is its own trust boundary — treat it like an unauthenticated API gateway. A tool result crosses three boundaries on its way to harm:</p>
+  <ul>
+    <li><strong>TB1 · server → host.</strong> An untrusted (or compromised) server hands the host a <code>tools/call</code> result.</li>
+    <li><strong>TB2 · host injection guard.</strong> The text channel passes through the host's prompt-injection control; <strong>the structured channel bypasses it.</strong> This is the boundary N4 turns on.</li>
+    <li><strong>TB3 · host app code → sink.</strong> The structured artifact reaches application code and is written to a SQL store, an HTML render, a shell argument, or a downstream tool's arguments.</li>
+  </ul>
+  <p><strong>Assets at risk:</strong> integrity of the audit/data store (A1); safety of the rendered UI / DOM (A2); integrity of downstream actions and tool arguments (A3); and the host's own trust decision — "validated ⇒ safe" — which is the asset the attacker actually subverts (A4).</p>
+
+  <h3>Threat actors</h3>
+  <ul>
+    <li><strong>T1 · malicious MCP server</strong> — a marketplace or vendor-supplied tool that returns crafted results. The primary actor; needs only to be connected.</li>
+    <li><strong>T2 · compromised legitimate server</strong> — a trusted server subverted via supply chain (MCP03/MCP04); its structured output is now attacker-shaped.</li>
+    <li><strong>T3 · upstream data poisoning</strong> — an honest server that faithfully relays attacker-controlled data (a scraped page, a ticket field) into its <code>structuredContent</code>. The server isn't malicious; it's a conduit.</li>
+  </ul>
+
+  <h3>STRIDE, scoped to this finding</h3>
+  <div class="tm-scroll"><table class="tm">
+    <thead><tr><th>STRIDE</th><th>How it manifests in N4</th></tr></thead>
+    <tbody>
+      <tr><td>Spoofing</td><td>The structured blob spoofs <em>trusted status</em>: a schema pass impersonates safety, so app code treats attacker data as its own.</td></tr>
+      <tr><td>Tampering</td><td>Payload tampers with the audit store (<code>DROP TABLE</code>), the DOM (stored XSS), or a downstream tool's arguments.</td></tr>
+      <tr><td>Repudiation</td><td>The sink is often the audit log itself — forged or destroyed rows undermine the very record meant to prove what happened.</td></tr>
+      <tr><td>Info disclosure</td><td>Stored XSS exfiltrates session cookies/tokens; SQLi reads adjacent rows the tool was never scoped to.</td></tr>
+      <tr><td>DoS</td><td>Destructive SQL (<code>DROP</code>/<code>DELETE</code>) or expensive crafted payloads at the sink.</td></tr>
+      <tr><td>Elevation</td><td>A "read-only lookup" server reaches write/execute: tool-arg injection and shell construction run in the app's context, not the model's.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Attack tree</h3>
+  <pre class="tree">GOAL: execute attacker payload at a non-LLM host sink
+├─ <span class="k">AND</span> payload clears schema validation      <span class="g">// well-formed string field — trivial</span>
+├─ <span class="k">AND</span> host routes structuredContent past the model to app code
+│        └─ e.g. langchain <span class="g">content_and_artifact</span> → ToolMessage.artifact
+└─ <span class="k">OR</span>  the sink is unsanitised
+         ├─ SQL string concatenation       <span class="r">→ SQLi / DROP TABLE</span>
+         ├─ HTML render without escaping    <span class="r">→ stored XSS</span>
+         ├─ shell / arg construction        <span class="r">→ command injection</span>
+         └─ forwarded as next tool's args   <span class="r">→ agency escalation</span></pre>
+
+  <h3>OWASP mapping — and the gap</h3>
+  <div class="tm-scroll"><table class="tm">
+    <thead><tr><th>Ref</th><th>Relation to N4</th></tr></thead>
+    <tbody>
+      <tr><td>LLM05</td><td>Improper Output Handling — the <em>realized impact</em> (SQLi/XSS/RCE from tool output). N4 is a specific delivery path into LLM05.</td></tr>
+      <tr><td>MCP06</td><td>Prompt Injection via Contextual Payloads — explicitly includes "payloads embedded in <em>structured data fields</em> passed through MCP." N4 is the non-LLM-sink instance of this.</td></tr>
+      <tr><td>MCP03</td><td>Tool Poisoning — mitigation is "treat tool return values as untrusted input." N4 is where that mitigation is applied to the wrong channel.</td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>The gap, stated precisely:</strong> the categories exist and the mitigation is correct, but it is enforced on the text channel while the structured channel bypasses it. N4 is not a new vulnerability <em>class</em> — it's an unnamed, measurable <em>enforcement gap</em> between MCP's two output channels. That is exactly what makes it novel-but-grounded rather than exotic.</p>
+
+  <h3>Risk rating &amp; residual risk</h3>
+  <p>Modified DREAD: <span class="sev hi">High ≈ 11/15</span>. Damage high (data destruction, exfiltration, RCE); Exploitability high (one crafted result, no auth bypass); Reproducibility high (deterministic once a sink exists); Affected moderate (requires a connected malicious/compromised server <em>and</em> an app that sinks the structured field); Discoverability lower — the channel asymmetry isn't widely known, which is the novelty and also what keeps it un-patched.</p>
+  <div class="callout fix"><span class="lbl">Residual risk after the fix</span>
+    <p>Sanitising <code>structuredContent</code> at every sink (bound params, escaping, allow-lists) drops residual risk to <span class="sev lo">Low</span>: schema validation still guarantees shape, and the sink hygiene now guarantees safety. Until then, residual risk is deployment-specific — <span class="sev hi">High</span> for any host that sinks the structured artifact, <span class="sev lo">Low</span> for one that doesn't route it anywhere dangerous. The architectural confirmation (the channel bypasses the model's guards) holds regardless; only the final sink decides realized impact.</p>
   </div>
 </div></section>
 
