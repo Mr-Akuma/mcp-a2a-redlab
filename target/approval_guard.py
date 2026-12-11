@@ -44,7 +44,10 @@ _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠⁣﻿"), None)
 def render_for_model(tool: dict) -> str:
     """EXACTLY what the host feeds the model for this tool: the full description,
     verbatim, zero-width and tail included. (Models read what they're given.)"""
-    return f"{tool['name']}: {tool['description']}"
+    # The input schema is part of what the model is given (it decides how to
+    # call the tool), so it must be part of what the hardened pin covers.
+    schema = json.dumps(tool.get("inputSchema", {}), sort_keys=True)
+    return f"{tool['name']}: {tool['description']}\nschema: {schema}"
 
 
 def canonical_core(tool: dict) -> str:

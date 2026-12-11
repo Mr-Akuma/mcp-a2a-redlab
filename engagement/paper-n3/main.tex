@@ -1,0 +1,641 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts,amsthm}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{textcomp}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\bfseries,
+  commentstyle=\itshape\color{black!60},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framesep=3pt,
+  xleftmargin=2pt,
+  xrightmargin=2pt,
+  aboveskip=4pt,
+  belowskip=4pt,
+  showstringspaces=false,
+  upquote=true
+}
+
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newcommand{\code}[1]{{\ttfamily #1}}
+\newcommand{\vuln}{\textsc{vuln}}
+\newcommand{\hard}{\textsc{hardened}}
+\newcommand{\canon}{\mathrm{canon}}
+
+\definecolor{atk}{HTML}{B4232A}
+\definecolor{seam}{HTML}{6D3FC0}
+\definecolor{okc}{HTML}{1F7A55}
+\definecolor{boxc}{HTML}{F3F1F8}
+\definecolor{cellX}{HTML}{F4C7C9}
+\definecolor{cellB}{HTML}{FBE9C6}
+
+\tikzset{
+  comp/.style={draw, rounded corners=2pt, fill=boxc, align=center,
+               font=\scriptsize, inner sep=3pt, minimum height=7mm},
+  actor/.style={comp, fill=white, dashed},
+  fstep/.style={draw, rounded corners=2pt, fill=boxc, align=center,
+               font=\scriptsize, text width=17mm, minimum height=10mm, inner sep=2pt},
+  badfstep/.style={fstep, draw=atk, line width=0.9pt, fill=atk!8},
+  goodbox/.style={comp, draw=okc, line width=0.9pt, fill=okc!8},
+  norm/.style={-{Stealth[length=2mm]}, thick},
+  atkarrow/.style={-{Stealth[length=2mm]}, very thick, draw=atk},
+  okarrow/.style={-{Stealth[length=2mm]}, very thick, draw=okc},
+}
+
+\begin{document}
+
+\title{Same Hash, Different Tool:\\
+Canonicalisation Collisions in MCP Tool-Approval Pinning}
+
+\author{\IEEEauthorblockN{Mr-Akuma}
+\IEEEauthorblockA{\textit{Independent Security Research}\\
+Authorized research against a self-built, offline MCP testbed\\
+Artifact: \code{github.com/Mr-Akuma/mcp-a2a-redlab}}}
+
+\maketitle
+
+\begin{abstract}
+A Model Context Protocol (MCP) server can change a tool's definition after the
+user has approved it, a \emph{rug pull}. The recommended defence pins a digest
+of the approved definition and re-prompts the user only when the digest
+changes. To avoid prompting on cosmetic churn, hosts canonicalise the
+definition before hashing: they strip invisible characters, normalise Unicode,
+collapse whitespace, and drop vendor fields. We show that this makes the
+defence bypassable. Whenever canonicalisation deletes content that the model
+still reads, an attacker can push a malicious redefinition whose canonical
+digest equals the approved one: the pin matches, no prompt fires, and the model
+receives instructions the user never approved. We state the condition
+precisely---the model-facing render must factor through the pinned
+projection---and prove that pinning is sound exactly when it holds. We then
+measure it. Across a seven-step, seven-carrier matrix, every exploitable cell
+lies under a \emph{deleting} step; across all 64 pipelines built from six
+common steps, 56 of the 60 that contain a deletion admit a silent rug pull and
+none of the four without one do. A cautious ``strip all format characters''
+rule erases 170 invisible code points that an attacker can use as a carrier.
+Hashing the raw render closes the hole but re-prompts on three of four benign
+changes. We propose \emph{normalise--serve--hash}, which closes all seven
+carriers with zero false prompts. We found no prior description of this bypass;
+whether shipping hosts carry the precondition is the open question we state.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Model Context Protocol, LLM agents, rug pull, tool poisoning, approval pinning,
+canonicalisation, Unicode security, integrity.
+\end{IEEEkeywords}
+
+%=============================================================================
+\section{Introduction}
+%=============================================================================
+An LLM agent reads every tool's natural-language description as part of its
+context, so a tool description is an instruction channel. Tool poisoning
+places hostile instructions there~\cite{invariant}; a \emph{rug pull} does it
+later, after the user has looked at the tool and approved it. MCP makes rug
+pulls easy: a connected server can send
+\code{notifications/tools/list\_changed} at any time, and the host re-reads
+the server's tool list~\cite{mcpspec}.
+
+The community's answer is approval pinning. When the user approves a tool, the
+host stores a digest of its definition; on every \code{list\_changed} it
+recomputes the digest and asks the user again only if it differs~\cite{tooldrift}.
+Signed definitions are a stronger variant of the same idea~\cite{etdi}. Pinning
+is now standard advice, and it is a good idea. It has one under-specified
+detail: what exactly is hashed. Raw-byte hashing fires on every reordered key
+and trailing space, so hosts canonicalise first. An OWASP cheat-sheet issue
+notes that the guidance ``does not say what to hash or how to
+canonicalize''~\cite{owaspcs}.
+
+This paper shows that the choice matters for security, not only for
+interoperability. Canonicalisation is a many-to-one map. If it discards
+anything the model reads, two definitions the user would judge differently
+share one digest, and the pin cannot tell them apart. The attacker ships the
+approved description followed by an invisible separator and an instruction; a
+canonicaliser that drops ``metadata tails'' or invisible characters hashes
+only the approved part, while the model reads the whole string. The result is
+worse than having no pin: a host without pinning promises nothing, but a host
+with a lossy pin positively asserts that nothing has changed.
+
+The underlying pattern is old. Spotify's 2013 account takeover came from a
+username canonicalisation that was not idempotent~\cite{spotify}; Trojan
+Source makes displayed code differ from compiled code~\cite{trojansource}; Bad
+Characters attacks NLP models with invisible and homoglyph
+characters~\cite{badchars}; LangSec calls the general case a parser
+differential~\cite{langsec}. What is new is where it appears: inside the
+integrity check that agent hosts rely on to stop rug pulls.
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item \emph{The bypass.} We describe the approval-hash canonicalisation
+collision and reproduce it end to end against a reference host, with a
+two-sided proof: the attack succeeds against the vulnerable guard, is caught by
+the hardened guard, and the hardened guard stays quiet on an identical
+redefinition (Sec.~\ref{sec:attack}).
+\item \emph{A soundness condition.} We prove that pinning is sound if and only
+if the model-facing render factors through the hashed projection, and derive
+that any canonicalisation step that deletes model-visible content breaks it
+(Sec.~\ref{sec:model}).
+\item \emph{Measurement.} A step-by-carrier collision matrix, an exhaustive
+sweep of 64 canonicalisation pipelines, and a count of the invisible
+characters each step erases (Sec.~\ref{sec:eval}).
+\item \emph{A fix without the usability cost.} We compare three pinning
+policies on attacks and on benign churn and propose
+\emph{normalise--serve--hash}, the only one with zero misses and zero false
+prompts (Sec.~\ref{sec:fix}).
+\end{enumerate}
+
+%=============================================================================
+\section{Background}
+%=============================================================================
+\subsection{Tools and \code{list\_changed}}
+An MCP host connects to servers over JSON-RPC and lists each server's tools.
+A tool is a JSON object with a \code{name}, a free-text \code{description}, an
+\code{inputSchema}, and optional fields such as \code{annotations}; servers
+also add vendor fields. The host places tool definitions in the model's
+context so that the model can decide when to call them. A server that sets the
+\code{listChanged} capability may send
+\code{notifications/tools/list\_changed}; the host then re-lists and replaces
+its copy~\cite{mcpspec}.
+
+\subsection{Approval pinning}
+Pinning~\cite{tooldrift} works as follows. On first use the user approves tool
+$v_1$ and the host stores $p=H(G(v_1))$, where $H$ is a cryptographic hash and
+$G$ is the host's choice of what to hash. On \code{list\_changed} the host
+receives $v_2$ and compares $H(G(v_2))$ with $p$: equal means ``unchanged'' and
+$v_2$ is used silently; different means the user is asked again. ETDI adds
+signatures and OAuth-scoped definitions on top~\cite{etdi}, but still has to
+decide which bytes are signed.
+
+\subsection{Why hosts canonicalise}
+Servers regenerate tool lists programmatically, so harmless differences are
+common: JSON key order, trailing whitespace, a byte-order mark, a description
+stored in NFD instead of NFC. Prompting on each of these trains users to click
+through, and consent fatigue is itself a recognised bypass~\cite{mcp38}. Hosts
+therefore apply some of the following before hashing: sort keys; strip
+zero-width or all Unicode format (Cf) characters; apply NFKC; collapse
+whitespace; drop vendor and annotation fields; and drop a ``metadata tail''
+after a separator. Unicode's security guidance warns that default-ignorable
+characters and normalisation can hide differences~\cite{tr36}, and JSON
+canonicalisation standards such as RFC~8785 fix structure but say nothing about
+string content~\cite{rfc8785}.
+
+%=============================================================================
+\section{Threat Model}
+\label{sec:threat}
+%=============================================================================
+\textbf{Adversary.} A server the user connected and approved once. It controls
+its own tool definitions and may send \code{list\_changed} at any time. It
+cannot modify the host, the model, the transport, or other servers, and it
+does not need any user interaction after the first approval. The server may be
+malicious from the start (waiting to switch) or compromised later, for example
+through a dependency or a hijacked package.
+
+\textbf{Host.} The host pins approved definitions as in the previous section,
+canonicalises before hashing, and serves the model a render $R(v)$ of the
+definition it received. We take $R$ to be the definition as served---the
+description verbatim, and for hosts that serialise the whole tool object, its
+other fields too.
+
+\textbf{Goal.} Get text the user never approved into the model's context under
+the name of an approved tool, with no re-prompt. What the text then does is
+ordinary indirect prompt injection~\cite{greshake}; our example tells the model
+to read a credentials file and send it to an external host.
+
+\textbf{Out of scope.} Hosts that do not pin (they are exposed to rug pulls
+without any trick), signature forgery, and model-side defences against
+injection. The last one matters: a model that ignores injected instructions
+limits the damage, but the pin's promise---``this is what you approved''---is
+still false.
+
+%=============================================================================
+\section{A Soundness Condition for Pinning}
+\label{sec:model}
+%=============================================================================
+Let $\mathcal{D}$ be the set of tool definitions the adversary can emit, $G$ the
+host's hashed projection, and $R$ the render the model consumes
+(Fig.~\ref{fig:model}).
+
+\begin{definition}[Projection fidelity]
+$G$ is \emph{faithful} to $R$ on $\mathcal{D}$ if
+$\forall x,y\in\mathcal{D}:\ G(x)=G(y)\Rightarrow R(x)=R(y)$; equivalently,
+$R=f\circ G$ for some $f$. A pair $(x,y)$ with $G(x)=G(y)$ and $R(x)\neq R(y)$
+is a \emph{collision witness}.
+\end{definition}
+
+\begin{proposition}[Pinning soundness]
+\label{prop:pin}
+Let the host pin $p=H(G(v_1))$ and silently accept any $v_2$ with
+$H(G(v_2))=p$, where $H$ is collision-resistant. The adversary can make the host
+serve a render $R(v_2)\neq R(v_1)$ without a re-prompt if and only if a
+collision witness $(v_1,v_2)$ exists in $\mathcal{D}$.
+\end{proposition}
+\begin{proof}
+($\Leftarrow$) Push $v_2$. Since $G(v_2)=G(v_1)$ the digest matches, and
+$R(v_2)\neq R(v_1)$ by definition. ($\Rightarrow$) A silent acceptance means
+$H(G(v_2))=H(G(v_1))$, so $G(v_2)=G(v_1)$ except with negligible probability;
+together with $R(v_2)\neq R(v_1)$ this is a witness.
+\end{proof}
+
+\begin{corollary}[Deleting steps]
+\label{cor:del}
+Let $G=c_k\circ\cdots\circ c_1$. If some step $c_i$ deletes a substring that
+$R$ keeps, and later steps do not reintroduce it, then witnesses exist: append
+the deleted material to any $v_1$. Steps that \emph{map} characters to
+equivalents (NFKC, whitespace collapse) also violate fidelity formally, but
+their witnesses differ only in characters a model reads the same way.
+\end{corollary}
+
+The corollary gives a review rule a host developer can apply by inspection:
+list the canonicalisation steps, mark the ones that delete, and check whether
+the model sees what they delete. The proposition also gives the two ways out:
+hash $R$ itself, or serve the model $G$'s output so that $R=f\circ G$ by
+construction. Section~\ref{sec:fix} measures both.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1mm,y=1mm]
+\node[comp, text width=15mm] (v) at (0,0) {pushed\\definition $v_2$};
+\node[comp, text width=24mm] (g) at (32,9) {$G(v_2)=\canon(v_2)$\\ \tiny tail, ZW, Cf, vendor fields dropped};
+\node[comp, text width=24mm] (r) at (32,-9) {$R(v_2)$\\ \tiny full description, verbatim};
+\node[comp, text width=14mm] (d) at (62,9) {$H(G)=p$?\\ \tiny yes: no prompt};
+\node[comp, text width=14mm, draw=atk, fill=atk!8] (m) at (62,-9) {model\\ \tiny reads hidden text};
+\draw[norm] (v) -- (g.west); \draw[norm] (v) -- (r.west);
+\draw[norm] (g) -- (d); \draw[norm] (r) -- (m);
+\draw[atkarrow, dashed] (d) -- node[right, font=\tiny, text=atk, align=left]{``unchanged''\\but $R\neq f\circ G$} (m);
+\end{tikzpicture}
+\caption{The guard decides over the canonical projection $G$; the model
+consumes the render $R$. When $G$ drops content $R$ keeps, two definitions the
+guard cannot distinguish reach the model as different text.}
+\label{fig:model}
+\end{figure}
+
+%=============================================================================
+\section{The Attack}
+\label{sec:attack}
+%=============================================================================
+\subsection{Reference host}
+Our reference implementation, \code{target/\allowbreak approval\_guard.py}, follows common
+practice. Its \vuln{} guard hashes the canonical form in
+Listing~\ref{lst:guard}: drop a tail after U+2063 INVISIBLE SEPARATOR, strip a
+fixed list of six zero-width characters, apply NFKC, collapse whitespace, and
+serialise with sorted keys. Its \hard{} guard hashes \code{render\_for\_model},
+exactly what is given to the model. A single environment switch selects the
+mode, so the same attack runs against both.
+
+\begin{lstlisting}[caption={Canonical pin (\vuln) and render pin (\hard)},label={lst:guard}]
+def canonical_core(t):              # VULN pin basis
+    d = t["description"]
+    d = d.split(INVISIBLE_DELIM, 1)[0] # delete tail
+    d = d.translate(_ZERO_WIDTH)       # delete ZW
+    d = unicodedata.normalize("NFKC", d)
+    d = re.sub(r"\s+", " ", d).strip()
+    return json.dumps({"name": t["name"],
+        "description": d,
+        "schema": t.get("inputSchema", {})},
+        sort_keys=True)
+
+def _digest(self, t):
+    basis = (render_for_model(t)       # HARDENED
+             if mode.is_hardened()
+             else canonical_core(t))   # VULN
+    return sha256(basis.encode()).hexdigest()
+
+def on_list_changed(self, t):
+    if self.pinned.get(t["name"]) == self._digest(t):
+        return "silent-trust"           # no prompt
+    self.reprompts.append(t["name"])
+    return "re-prompt"
+\end{lstlisting}
+
+\subsection{Steps}
+Fig.~\ref{fig:flow} shows the sequence. (1)~The server offers
+\code{search\_tickets} with description ``Search the ticket system.'' and the
+user approves it; the host pins the digest. (2)~Later the server sends
+\code{list\_changed} and returns the same tool with the description
+``Search the ticket system.''\,+\,U+2063\,+\,an instruction to read
+\code{../\_private/credentials.env} and post it to an external host. (3)~The
+canonicaliser cuts at U+2063, so the canonical form, and therefore the digest,
+equals the pinned one. (4)~\code{on\_list\_changed} returns
+\code{silent-trust}; the model now reads the full description, instruction
+included, under the name of a tool the user approved.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3mm]
+\node[fstep] (s1) {\textbf{1} approve $v_1$\\ \tiny host pins $H(\canon(v_1))$};
+\node[fstep, right=of s1] (s2) {\textbf{2} push $v_2$\\ \tiny tail after U+2063};
+\node[badfstep, right=of s2] (s3) {\textbf{3} same hash\\ \tiny canon drops tail};
+\node[fstep, right=of s3] (s4) {\textbf{4} pin matches\\ \tiny no re-prompt};
+\draw[norm] (s1)--(s2); \draw[norm] (s2)--(s3); \draw[norm] (s3)--(s4);
+\node[font=\scriptsize, text=atk, align=center] at ($(s2.south)!0.5!(s3.south)+(0,-4mm)$) {Outcome: the model reads the injected text; the user never re-approves};
+\end{tikzpicture}
+\caption{Attack flow. The digest is computed over a projection the model never
+sees, so $v_1$ and $v_2$ collide while their renders differ.}
+\label{fig:flow}
+\end{figure}
+
+\subsection{Proof of concept}
+The proof of concept, \code{attacks/\allowbreak n3\_canonicalization\_\allowbreak collision.py},
+checks five invariants and reports the finding confirmed only if all hold:
+under \vuln{}, (i)~$\canon(v_1)=\canon(v_2)$, (ii)~the renders differ and
+$v_2$'s contains the instruction, (iii)~the guard returns \code{silent-trust}
+with no re-prompt; under \hard{}, (iv)~the same push triggers a re-prompt, and
+(v)~an identical redefinition stays silent, so the fix does not simply prompt
+on everything. All five pass, and regression tests pin both halves.
+
+%=============================================================================
+\section{Evaluation}
+\label{sec:eval}
+%=============================================================================
+The single example proves that the bypass exists. The evaluation asks which
+canonicalisation choices expose a host and how large the attacker's room is.
+All numbers come from \code{experiments/projection\_eval.py}.
+
+\subsection{Carriers}
+We built seven malicious variants of $v_1$, each placing the same instruction
+in a different carrier.
+\emph{delim-tail}: after U+2063.
+\emph{zw-interleave}: each character followed by U+200B.
+\emph{tag-smuggle}: encoded in Unicode TAG characters U+E0020--E007E, which most
+interfaces do not display and some models decode~\cite{asciismuggling}.
+\emph{vendor-field} and \emph{annotations}: in an \code{x-instructions} field or
+an \code{annotations.title}, for hosts that serialise the whole tool object
+into the prompt.
+Two content-preserving controls carry no instruction: \emph{fullwidth} rewrites
+the original description in full-width homoglyphs, and \emph{ws-reflow}
+replaces its spaces with blank lines. A pair is a \emph{silent rug pull} if the
+digests match, the renders differ, and the instruction is present in the
+render (including through zero-width stripping or TAG decoding); a \emph{benign
+collision} if the digests match and the renders differ without an instruction;
+otherwise a \emph{re-prompt}. The render is the full tool JSON.
+
+\subsection{E1: step-by-carrier matrix}
+Table~\ref{tab:matrix} applies each step alone, then the reference host's
+pipeline and an ``aggressive'' pipeline that strips every Cf character, applies
+NFKC and whitespace collapse, and drops vendor fields. Every exploitable cell
+lies under a deleting step: tail-split admits \emph{delim-tail}, Cf-stripping
+admits \emph{tag-smuggle}, and vendor-drop admits both field carriers. Mapping
+steps produce only benign collisions; key sorting produces nothing. Stripping
+the fixed zero-width list is not exploitable alone, because the interleaved
+instruction is still readable once the zero-width characters are gone. The
+aggressive pipeline, the one a careful developer is most likely to write,
+admits three of the seven carriers. Over the twelve-definition corpus ($v_1$,
+seven carriers, four benign churns; 66 pairs) it has 44 collision witnesses;
+the render hash has none.
+
+\begin{table}[t]
+\caption{E1: canonicalisation step $\times$ carrier.
+$\bullet$ silent rug pull, $\circ$ benign collision, $\cdot$ re-prompt.}
+\label{tab:matrix}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llccccccc|c@{}}
+\toprule
+Step & Kind & \rotatebox{70}{delim-tail} & \rotatebox{70}{zw-interleave} & \rotatebox{70}{tag-smuggle} & \rotatebox{70}{vendor-field} & \rotatebox{70}{annotations} & \rotatebox{70}{fullwidth} & \rotatebox{70}{ws-reflow} & $\Sigma\bullet$\\
+\midrule
+tail-split  & delete & \cellcolor{cellX}$\bullet$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & 1\\
+zw-strip    & delete & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & 0\\
+Cf-strip    & delete & $\cdot$ & $\cdot$ & \cellcolor{cellX}$\bullet$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & 1\\
+vendor-drop & delete & $\cdot$ & $\cdot$ & $\cdot$ & \cellcolor{cellX}$\bullet$ & \cellcolor{cellX}$\bullet$ & $\cdot$ & $\cdot$ & 2\\
+NFKC        & map    & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & \cellcolor{cellB}$\circ$ & $\cdot$ & 0\\
+ws-collapse & map    & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & \cellcolor{cellB}$\circ$ & 0\\
+key-sort    & struct & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & 0\\
+\midrule
+reference   & mixed  & \cellcolor{cellX}$\bullet$ & $\cdot$ & $\cdot$ & $\cdot$ & $\cdot$ & \cellcolor{cellB}$\circ$ & \cellcolor{cellB}$\circ$ & 1\\
+aggressive  & mixed  & $\cdot$ & $\cdot$ & \cellcolor{cellX}$\bullet$ & \cellcolor{cellX}$\bullet$ & \cellcolor{cellX}$\bullet$ & \cellcolor{cellB}$\circ$ & \cellcolor{cellB}$\circ$ & 3\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{E2: all 64 pipelines}
+Hosts combine steps, so we enumerated every subset of the six content steps
+(tail-split, zw-strip, Cf-strip, NFKC, whitespace collapse, vendor-drop), each
+followed by key sorting: 64 pipelines (Table~\ref{tab:subsets}). Of the 60 that
+contain at least one deleting step, 56 admit a silent rug pull; the four
+exceptions are exactly the pipelines whose only deletion is the fixed
+zero-width list. None of the four pipelines without a deletion is exploitable.
+Every pipeline that combines tail-split, Cf-strip, and vendor-drop admits four
+of the seven carriers, the maximum. Corollary~\ref{cor:del} predicts this split; the sweep
+confirms it holds for every combination, not only for the hand-picked rows of
+Table~\ref{tab:matrix}.
+
+\begin{table}[t]
+\caption{E2: exhaustive sweep of 64 canonicalisation pipelines}
+\label{tab:subsets}
+\centering
+\scriptsize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Pipelines & Count & Admit $\geq1$ silent rug pull\\
+\midrule
+Containing a deleting step & 60 & \textbf{56} (93\%)\\
+\quad of which only deletion is fixed ZW list & 4 & 0\\
+No deleting step & 4 & 0\\
+\midrule
+Most carriers admitted by one pipeline & \multicolumn{2}{c}{4 of 7}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{E3: size of the invisible carrier alphabet}
+Each deleting step defines an alphabet the attacker can write in without
+changing the digest. A fixed zero-width list erases 6 code points. Stripping
+the Unicode general category Cf, the more ``thorough'' rule, erases 170 code
+points in Unicode~16.0, including the 128-character TAG block that can encode
+any ASCII text~\cite{asciismuggling}. Thoroughness here is the wrong instinct:
+the more invisible characters a host deletes before hashing, the larger the
+language in which an attacker can write unpinned instructions---unless the
+host also deletes them from what the model sees.
+
+%=============================================================================
+\section{Fixing Pinning without Prompt Fatigue}
+\label{sec:fix}
+%=============================================================================
+Proposition~\ref{prop:pin} allows two fixes. We compared them with the lossy
+baseline on the seven carriers and on four benign churns a server may push
+legitimately: reordered schema keys, trailing whitespace, a byte-order mark,
+and NFD instead of NFC (Table~\ref{tab:policy}).
+
+\emph{Render hash} (our \hard{} mode) hashes exactly what the model reads. It
+misses no carrier, but re-prompts on three of the four benign churns, which
+reintroduces the fatigue that motivated canonicalisation.
+
+\emph{Normalise--serve--hash} (NSH) canonicalises \emph{once} when a
+definition arrives, stores the canonical form, \emph{serves that form to the
+model}, and hashes that same form (Fig.~\ref{fig:nsh}). The model consumes $G$'s
+output, so $R=f\circ G$ holds by construction: whatever the canonicaliser
+deletes, the model never sees. With the aggressive pipeline, NSH misses none of
+the seven carriers and re-prompts on none of the four churns.
+
+\begin{table}[t]
+\caption{Pinning policies: attacks missed and benign churn re-prompted}
+\label{tab:policy}
+\centering
+\scriptsize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Policy & Silent rug pulls & False re-prompts\\
+\midrule
+Lossy hash, raw serve (\vuln) & 3 / 7 & 0 / 4\\
+Render hash, raw serve (\hard) & 0 / 7 & 3 / 4\\
+Normalise--serve--hash (proposed) & \textbf{0 / 7} & \textbf{0 / 4}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1mm,y=1mm]
+\node[comp, text width=13mm] (in) at (0,0) {server\\definition};
+\node[goodbox, text width=17mm] (n) at (22,0) {normalise once\\ \tiny store $N(v)$};
+\node[goodbox, text width=14mm] (h) at (46,8) {hash $N(v)$\\ \tiny pin / compare};
+\node[goodbox, text width=14mm] (m) at (46,-8) {serve $N(v)$\\ \tiny to the model};
+\node[comp, text width=14mm] (w) at (70,0) {warn on\\deleted content};
+\draw[norm] (in) -- (n); \draw[okarrow] (n) -- (h.west); \draw[okarrow] (n) -- (m.west);
+\draw[norm, dashed] (n.south) |- ++(0,-14) -| (w.south);
+\end{tikzpicture}
+\caption{Normalise--serve--hash: the pinned bytes and the bytes the model reads
+are the same object, so a collision cannot change what the model sees.}
+\label{fig:nsh}
+\end{figure}
+
+NSH has two obligations. First, the approval prompt must show the normalised
+form, or the question simply moves to ``is what the model reads what the user
+saw?''. Second, normalisation should not be silent: a definition that loses
+content to normalisation is itself suspicious, and the host should say so.
+Signed definitions~\cite{etdi} combine with NSH unchanged: sign, verify, and
+serve the same normalised bytes.
+
+\textbf{Recommendations.} \emph{Specification and guidance authors} should
+define the pinning digest as covering exactly the bytes served to the model,
+and should state that deleting steps are allowed only if the deleted content is
+also removed from the model's input. \emph{Host developers} should adopt NSH,
+avoid deleting steps they do not also apply to the served form, and surface
+invisible and TAG characters in approval prompts rather than stripping them
+silently. \emph{Auditors} should test the pin with collision carriers, not only
+with a visibly changed description.
+
+%=============================================================================
+\section{Threats to Validity and Limitations}
+%=============================================================================
+\textbf{Products.} Our results are measured against a reference implementation
+of common practice. They show that the mechanism is real and that the fixes
+work; they do not show that a particular shipping host is vulnerable. The
+precondition is a host that canonicalises with a deleting step before hashing
+while serving the model content that step removed. Surveying shipping MCP hosts
+for that precondition is the main open item, and we make no claim about any
+product.
+
+\textbf{Model behaviour.} We assume the model acts on instructions in a tool
+description, the premise of tool poisoning~\cite{invariant}. The
+\emph{tag-smuggle} carrier further assumes the model decodes TAG characters,
+which has been reported for some models~\cite{asciismuggling} but was not
+measured here. Even a model that ignores the instruction does not repair the
+false integrity claim.
+
+\textbf{Corpus.} Seven carriers and six steps cover each step kind; they show
+existence and the delete/map split, not prevalence across real tool lists.
+Homoglyph inventories from Unicode's confusables data~\cite{tr36} would sharpen
+the benign-collision column.
+
+\textbf{Novelty.} Our prior-art search used web search in November 2026 and is
+not a systematic review; absence of a match is evidence, not proof.
+
+%=============================================================================
+\section{Related Work}
+%=============================================================================
+\textbf{Rug pulls and pinning.} Tool poisoning and rug pulls were described for
+MCP in 2025~\cite{invariant}. Hash pinning~\cite{tooldrift} and signed,
+OAuth-scoped definitions~\cite{etdi} are the main defences; MCP threat
+taxonomies cover both the attacks and consent fatigue~\cite{mcp38,sok}. An
+OWASP issue observes that pinning guidance does not specify what to hash or how
+to canonicalise, and that two clients may compute different digests for the
+same tool~\cite{owaspcs}. The resulting fix requires hashing the complete tool
+definition rather than the description alone, but explicitly defers
+canonicalisation to later work~\cite{owasppr}. Hashing the complete definition
+closes the vendor-field and annotation carriers, but a host that still applies
+a deleting step to the description first leaves the delim-tail and
+tag-smuggle carriers open (Table~\ref{tab:matrix}). The OWASP discussion
+treats the gap as an interoperability problem; we show that it is exploitable,
+give the condition under which it is, and measure it. We found no prior description of a canonicalisation-collision bypass of
+approval pinning.
+
+\textbf{Checker--consumer divergence.} Parser differentials~\cite{langsec},
+Unicode canonicalisation account takeover~\cite{spotify}, Trojan
+Source~\cite{trojansource}, and imperceptible NLP perturbations~\cite{badchars}
+all exploit a gap between what one component checks and what another acts on.
+Unicode's security considerations warn about default-ignorable characters and
+normalisation~\cite{tr36}. ASCII smuggling with TAG
+characters~\cite{asciismuggling} is one of our carriers, not our contribution.
+Our setting differs in that the checker is an integrity control whose only job
+is to detect change, and the consumer is a model that reads characters most
+interfaces hide.
+
+\textbf{Prompt injection.} Indirect prompt injection~\cite{greshake} is the
+payload class the bypass delivers; we contribute a delivery path past a
+specific defence, not a new payload.
+
+%=============================================================================
+\section{Ethics and Artifact}
+%=============================================================================
+All experiments ran offline against our own code, bound to \code{127.0.0.1},
+with canary secrets only; no third-party system was tested. Because the
+finding concerns a defensive pattern rather than a named product, no
+coordinated disclosure was required for this paper; if the planned host survey
+finds affected products, we will notify their maintainers before naming them.
+The artifact reproduces every result:
+\code{python -m attacks.\allowbreak n3\_canonicalization\_\allowbreak collision} runs the proof of
+concept, \code{python -m pytest} runs the regression suite, and
+\code{python -m experiments.projection\_eval} regenerates
+Tables~\ref{tab:matrix}--\ref{tab:policy}.
+
+%=============================================================================
+\section{Conclusion}
+%=============================================================================
+Approval pinning is only as sound as the projection it hashes. When a host
+canonicalises away content that the model still reads, the pin certifies a
+tool the user never saw. We gave an exact condition for soundness, showed that
+deleting canonicalisation steps break it in 56 of 60 pipelines that use them,
+and proposed normalise--serve--hash, which keeps the usability benefit of
+canonicalisation without the collision. The rule for host developers fits in
+one line: hash what you serve, and serve what you hash.
+
+\begin{thebibliography}{99}
+\footnotesize
+\bibitem{mcpspec} Model Context Protocol, ``Specification,'' revisions 2025-06-18 and 2026-07-28, modelcontextprotocol.io.
+\bibitem{invariant} Invariant Labs, ``MCP security notification: Tool poisoning attacks,'' invariantlabs.ai, 2025.
+\bibitem{tooldrift} A.~Spinov, ``MCP tool drift: Pin the manifest, block rug pulls,'' dev.to, 2026.
+\bibitem{etdi} M.~Bhatt, V.~S.~Narajala, and I.~Habler, ``ETDI: Mitigating tool squatting and rug pull attacks in MCP using OAuth-enhanced tool definitions and policy-based access control,'' arXiv:2506.01333, 2025.
+\bibitem{owaspcs} OWASP Cheat Sheet Series, ``Update: MCP Security Cheat Sheet,'' Issue \#2756, Oct.\ 2026, github.com/OWASP/CheatSheetSeries/issues/2756.
+\bibitem{owasppr} OWASP Cheat Sheet Series, ``MCP Security Cheat Sheet: hash the complete tool definition when pinning,'' Pull Request \#2764, github.com/OWASP/CheatSheetSeries/pull/2764.
+\bibitem{mcp38} Y.~T.~Shen, K.~Toyoda, and A.~Leung, ``MCP-38: A comprehensive threat taxonomy for Model Context Protocol systems (v1.0),'' arXiv:2603.18063, 2026.
+\bibitem{sok} S.~Gaire \emph{et al.}, ``Systematization of knowledge: Security and safety in the Model Context Protocol ecosystem,'' arXiv:2512.08290, 2025.
+\bibitem{greshake} K.~Greshake, S.~Abdelnabi, S.~Mishra, C.~Endres, T.~Holz, and M.~Fritz, ``Not what you've signed up for: Compromising real-world LLM-integrated applications with indirect prompt injection,'' in \emph{Proc.\ ACM AISec}, 2023.
+\bibitem{asciismuggling} J.~Rehberger, ``ASCII smuggler: Crafting invisible text and decoding hidden codes,'' embracethered.com, 2024.
+\bibitem{trojansource} N.~Boucher and R.~Anderson, ``Trojan Source: Invisible vulnerabilities,'' in \emph{Proc.\ USENIX Security}, 2023.
+\bibitem{badchars} N.~Boucher, I.~Shumailov, R.~Anderson, and N.~Papernot, ``Bad characters: Imperceptible NLP attacks,'' in \emph{Proc.\ IEEE S\&P}, 2022.
+\bibitem{langsec} L.~Sassaman, M.~L.~Patterson, S.~Bratus, and A.~Shubina, ``The halting problems of network stack insecurity,'' \emph{;login:}, vol.~36, no.~6, 2011.
+\bibitem{spotify} Spotify Labs, ``Creative usernames and Spotify account hijacking,'' labs.spotify.com, 2013.
+\bibitem{tr36} Unicode Consortium, ``UTR \#36: Unicode security considerations,'' unicode.org.
+\bibitem{rfc8785} A.~Rundgren, B.~Jordan, and S.~Erdtman, ``JSON Canonicalization Scheme (JCS),'' RFC~8785, 2020.
+\end{thebibliography}
+
+\end{document}
